@@ -5,7 +5,7 @@
 <header><a class="logo" href="./">Color <span>Trace</span></a><button id="help" class="icon" aria-label="게임 설명 열기">?</button></header>
 <main>
 <section id="welcome" class="welcome">
- <div class="intro"><h1>색을 찾고,<br>선을 따라 그려요<span>.</span></h1><p>손에 든 물체가 나만의 색연필이 됩니다.<br>13가지 색 중 하나를 골라 30초 안에 삼각형을 완성해 보세요.</p></div>
+ <div class="intro"><h1>색을 찾고,<br>선을 따라 그려요<span>.</span></h1><p>손에 든 물체가 나만의 색연필이 됩니다.<br>8가지 색 중 하나를 골라 30초 안에 삼각형을 완성해 보세요.</p></div>
  <form id="nickname-form" class="card"><h2>어떤 이름으로 불러드릴까요?</h2><p>회원가입 없이 가볍게 시작하세요.</p><label for="nickname">닉네임</label><input id="nickname" autocomplete="off" maxlength="12" placeholder="닉네임을 입력하세요" required aria-describedby="nickname-hint"><small id="nickname-hint">공백을 제외한 1~12자 · 이 탭에서 새로고침해도 유지</small><button class="primary" type="submit">혼자 테스트할 방 만들기 <span>→</span></button><p id="form-error" role="alert"></p></form>
 </section>
 <section id="lobby" hidden>
@@ -18,6 +18,6 @@
 </section>
 </main>
 <footer>COLOR TRACE <span>색을 찾고, 움직이고, 함께 완성하기</span></footer>
-<dialog id="help-dialog"><div class="dialog-heading"><h2>게임 진행 방법</h2><button id="close-help" class="icon" aria-label="설명 닫기">×</button></div><ol><li><strong>색상 찾기</strong><p>중앙 안내 상자의 30% 이상을 목표 색상으로 0.5초 채우세요.</p></li><li><strong>남은 시간을 저장하고 대기</strong><p>색상 찾기와 그리기는 총 30초를 공유합니다. 색을 찾으면 남은 시간을 보관해요.</p></li><li><strong>3초 준비 후 한붓그리기</strong><p>시작점으로 이동한 뒤, 삼각형을 어느 방향으로든 따라 그려요. 그리는 동안 현재 정확도를 표시합니다.</p></li><li><strong>완성 후 결과 확인</strong><p>전체 경로를 거쳐 끝점으로 돌아오면 기록 종료. 완성자는 정확도순으로 순위를 정하고, 시간 초과는 미완성이에요.</p></li></ol></dialog>
+<dialog id="help-dialog"><div class="dialog-heading"><h2>게임 진행 방법</h2><button id="close-help" class="icon" aria-label="설명 닫기">×</button></div><ol><li><strong>색상 찾기</strong><p>중앙 안내 상자의 15% 이상을 목표 색상으로 0.4초 채우세요.</p></li><li><strong>남은 시간을 저장하고 대기</strong><p>색상 찾기와 그리기는 총 30초를 공유합니다. 색을 찾으면 남은 시간을 보관해요.</p></li><li><strong>3초 준비 후 한붓그리기</strong><p>시작점으로 이동한 뒤, 삼각형을 어느 방향으로든 따라 그려요. 그리는 동안 현재 정확도를 표시합니다.</p></li><li><strong>완성 후 결과 확인</strong><p>전체 경로를 거쳐 끝점으로 돌아오면 기록 종료. 완성자는 정확도순으로 순위를 정하고, 시간 초과는 미완성이에요.</p></li></ol></dialog>
 <script type="module" src="src/app.js"></script>
 </body></html>

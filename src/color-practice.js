@@ -1,4 +1,4 @@
-import {COLORS, ColorHold, SUCCESS_COVERAGE} from './color-tracker.js';
+import {COLORS, ColorHold, HOLD_DURATION_MS, SUCCESS_COVERAGE} from './color-tracker.js';
 import {loadOpenCV,OpenCVTracker} from './opencv-tracker.js';
 import {createDebugRecorder} from './debug-recorder.js';
 import {trianglePath,createTraceJudge} from './trace-path.js';
@@ -9,8 +9,8 @@ export function createColorPractice({video, playArea, isCameraReady}) {
   const panel=document.createElement('section');
   panel.className='color-practice';
   panel.innerHTML=`<details><summary>물체 지정과 인식 정보</summary>
-    <div class="detection-stats"><span>상자 안 색상 비율 <b id="raw-color-coverage">—</b></span><span>선택한 물체 인정 비율 <b id="color-coverage">—</b></span><span>0.5초 유지 <b id="color-hold">—</b></span></div>
-    <progress id="hold-progress" max="1" value="0" aria-label="목표 색상 0.5초 유지 진행"></progress>
+    <div class="detection-stats"><span>상자 안 색상 비율 <b id="raw-color-coverage">—</b></span><span>선택한 물체 인정 비율 <b id="color-coverage">—</b></span><span>${HOLD_DURATION_MS/1000}초 유지 <b id="color-hold">—</b></span></div>
+    <progress id="hold-progress" max="1" value="0" aria-label="목표 색상 ${HOLD_DURATION_MS/1000}초 유지 진행"></progress>
     <button id="select-held-object" class="secondary" disabled>물체 직접 지정</button><button id="auto-held-object" class="secondary" hidden>자동 색상 추적으로 전환</button>
     <small>같은 색 물체가 여럿이면 ‘물체 직접 지정’을 누르고 영상 속 물체를 선택하세요.</small></details>`;
   document.querySelector('aside').append(panel);
@@ -45,7 +45,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
   // 포인터 위치 보정용 상태: 천천히 움직일 때는 떨림을 줄이고, 빠를 때는 새 위치를 더 빠르게 반영합니다.
   let pointerX=null,pointerY=null,pointerAt=null;
   let practiceReady=false;
-  // 미리보기는 게임 판정과 분리하고 약 4회/초만 13색을 비교합니다.
+  // 미리보기는 게임 판정과 분리하고 약 4회/초만 전체 색상을 비교합니다.
   let previewPrevious=null,lastRecognized=-Infinity;
   let manualPoint=null,manualLock=false,selecting=false;
   let phase=null,searchStart=0,remaining=TIME_BUDGET,countdownUntil=0,drawStart=0,path=null,judge=null,lost=false,outcome=null;
@@ -199,7 +199,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
       debug.setTelemetry({engine:result.engine,selectionMode:manualLock?'manual-held-object':'automatic-color',timestamp:now,videoTime:video.currentTime,color:target.id,rawCoverage:result.rawCoverage,coverage:result.coverage,hands:[],handAgeMs:null,target:result.target,candidateCount:result.candidateCount,candidates:result.candidates,reason:result.reason,rejectionCounts:result.rejectionCounts,diagnostics:result.diagnostics,holdProgress:state.progress,found:state.success,mirrored:video.classList.contains('mirrored'),phase,timeLeftMs:Math.round(timeLeft(now)),outcome,path:path?.vertices??null,trace:judge?(({started,direction,passed,accuracy,complete})=>({started,direction,passed,accuracy,complete}))(judge.state()):null});
       $('raw-color-coverage').textContent=`${(result.rawCoverage*100).toFixed(1)}%`;
       $('color-coverage').textContent=`${(result.coverage*100).toFixed(1)}%`;
-      $('color-hold').textContent=`${(state.progress*.5).toFixed(1)}초`;
+      $('color-hold').textContent=`${(state.progress*HOLD_DURATION_MS/1000).toFixed(1)}초`;
       $('hold-progress').value=state.progress;
       if(result.target){
         previous=result.target;
@@ -245,7 +245,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
       else if(phase==='countdown')message=`${Math.ceil((countdownUntil-now)/1000)}초 뒤 시작 · 물체를 동그라미(시작점)로 옮기세요.`;
       else if(phase==='draw')message=!result.target?'물체를 마지막으로 보인 위치 가까이 보여 주세요.':ts.started?'삼각형을 따라 한 번에 그려 시작점으로 돌아오세요.':'시작점으로 이동하세요.';
       else if(manualLock&&!result.target)message='지정한 물체를 놓쳤어요. 물체를 다시 지정해 주세요.';
-      else if(result.coverage>=SUCCESS_COVERAGE)message='좋아요! 이 상태를 0.5초 유지해 주세요.';
+      else if(result.coverage>=SUCCESS_COVERAGE)message=`좋아요! 이 상태를 ${HOLD_DURATION_MS/1000}초 유지해 주세요.`;
       else message=`중앙 상자의 ${SUCCESS_COVERAGE*100}% 이상을 목표색 물체로 채워 주세요.`;
       $('color-status').textContent=message;
     } catch(error) {

@@ -1,11 +1,11 @@
 import {COLORS} from './color-palette.js';
 
-// 웹캠 센서의 점 단위 색상 노이즈를 줄이기 위한 미디언 블러 커널 크기입니다.
+// 웹캠 센서의 픽셀 단위 색상 노이즈를 줄이기 위한 미디언 블러 커널 크기입니다.
 const DENOISE_KERNEL_SIZE = 3;
 // 물체 표면의 빛 반사 구멍을 메우고 잔여 노이즈를 정리하는 형태학 커널 크기입니다.
 const MORPH_KERNEL_SIZE = 3;
-// 어두운 검정 물체의 끊어진 영역을 이어 붙이기 위한 닫기 커널 크기입니다.
-const BLACK_CLOSE_KERNEL_SIZE = 5;
+// 조명 반사나 그림자로 끊어진 물체 영역을 하나로 이어 붙이기 위한 닫기 커널 크기입니다.
+const FRAGMENT_CLOSE_KERNEL_SIZE = 5;
 // 중앙 안내 상자 테두리만 살짝 스치는 배경 오검출을 막기 위한 최소 상자 점유 비율입니다.
 const MIN_ROI_OCCUPANCY = 0.03;
 
@@ -14,7 +14,7 @@ export class ColorDetector {
   // OpenCV 인스턴스를 받아 색상 검출기를 초기화합니다.
   constructor(cv){this.cv=cv;}
 
-  // OpenCV 행렬을 외부에 넘기지 않고 직렬화 가능한 공통 후보만 반환합니다.
+  // OpenCV 행렬을 외부로 넘기지 않고 직렬화 가능한 공통 후보만 반환합니다.
   detect(image,colorId,searchOnly=true,manualPoint=null){
     const cv=this.cv,{width,height}=image,size=width*height;
     const allocated=[];
@@ -35,7 +35,7 @@ export class ColorDetector {
       const roi=new cv.Rect(left,top,right-left,bottom-top),roiArea=(right-left)*(bottom-top);
 
       const morphKernel=own(cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(MORPH_KERNEL_SIZE,MORPH_KERNEL_SIZE)));
-      const blackKernel=own(cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(BLACK_CLOSE_KERNEL_SIZE,BLACK_CLOSE_KERNEL_SIZE)));
+      const closeKernel=own(cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(FRAGMENT_CLOSE_KERNEL_SIZE,FRAGMENT_CLOSE_KERNEL_SIZE)));
       const minimumArea=Math.max(8,Math.ceil(size*.001));
       const minimumRoiArea=Math.max(4,Math.ceil(roiArea*MIN_ROI_OCCUPANCY));
 
@@ -62,7 +62,9 @@ export class ColorDetector {
         const cleaned=own(new cv.Mat());
         cv.morphologyEx(raw,cleaned,cv.MORPH_CLOSE,morphKernel);
         cv.morphologyEx(cleaned,cleaned,cv.MORPH_OPEN,morphKernel);
-        if(color.id==='black')cv.morphologyEx(cleaned,cleaned,cv.MORPH_CLOSE,blackKernel);
+        if(color.id==='black'||color.id==='white'||color.id==='yellow'){
+          cv.morphologyEx(cleaned,cleaned,cv.MORPH_CLOSE,closeKernel);
+        }
 
         const labels=own(new cv.Mat()),stats=own(new cv.Mat()),centroids=own(new cv.Mat());
         const count=cv.connectedComponentsWithStats(cleaned,labels,stats,centroids,8,cv.CV_32S);
@@ -70,13 +72,13 @@ export class ColorDetector {
         for(let y=top;y<bottom;y++){
           for(let x=left;x<right;x++){
             const i=y*width+x;
-            if(cleaned.data[i])roiCounts[labels.data32S[i]]++;
+            if(raw.data[i]&&labels.data32S[i])roiCounts[labels.data32S[i]]++;
           }
         }
 
         if(manualPoint){
           const x=Math.floor(manualPoint.x*width),y=Math.floor(manualPoint.y*height);
-          manualLabel=x>=0&&x<width&&y>=0&&y<height?labels.intAt(y,x):0;
+          if(x>=0&&x<width&&y>=0&&y<height&&raw.data[y*width+x])manualLabel=labels.intAt(y,x);
         }
 
         for(let label=1;label<count;label++){
@@ -88,8 +90,8 @@ export class ColorDetector {
             stats.intAt(label,cv.CC_STAT_WIDTH),
             stats.intAt(label,cv.CC_STAT_HEIGHT)
           );
-          // 노이즈 정리 후 마스크 기준으로 후보 경계 안의 실제 색상 밀도를 계산합니다.
-          const colorCoverage=cv.countNonZero(own(cleaned.roi(box)))/(box.width*box.height);
+          // 후보를 연결할 때 채운 픽셀은 일치율과 중앙 상자 점유율에 포함하지 않습니다.
+          const colorCoverage=cv.countNonZero(own(raw.roi(box)))/(box.width*box.height);
           candidates.push({
             colorId:color.id,
             labelId:label,
