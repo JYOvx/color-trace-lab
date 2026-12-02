@@ -1,18 +1,18 @@
 import {COLORS, ColorHold, SUCCESS_COVERAGE} from './color-tracker.js';
 import {loadOpenCV,OpenCVTracker} from './opencv-tracker.js';
-import {HandDetector} from './hand-detector.js';
 import {createDebugRecorder} from './debug-recorder.js';
 import {trianglePath,createTraceJudge} from './trace-path.js';
+import {loadRankings, saveRankingEntry, renderRankingBoard} from './ranking.js';
 const TIME_BUDGET=30000,COUNTDOWN=3000;
 
 export function createColorPractice({video, playArea, isCameraReady}) {
   const panel=document.createElement('section');
   panel.className='color-practice';
   panel.innerHTML=`<details><summary>물체 지정과 인식 정보</summary>
-    <div class="detection-stats"><span>상자 안 색상 비율 <b id="raw-color-coverage">—</b></span><span>손에 든 물체 인정 비율 <b id="color-coverage">—</b></span><span>0.5초 유지 <b id="color-hold">—</b></span></div>
+    <div class="detection-stats"><span>상자 안 색상 비율 <b id="raw-color-coverage">—</b></span><span>선택한 물체 인정 비율 <b id="color-coverage">—</b></span><span>0.5초 유지 <b id="color-hold">—</b></span></div>
     <progress id="hold-progress" max="1" value="0" aria-label="목표 색상 0.5초 유지 진행"></progress>
-    <button id="select-held-object" class="secondary" disabled>쥔 물체 직접 지정</button><button id="auto-held-object" class="secondary" hidden>자동 손 추적으로 전환</button>
-    <small>손이 가려져 인식되지 않으면 ‘쥔 물체 직접 지정’을 누르고 영상 속 물체를 누르세요.</small></details>`;
+    <button id="select-held-object" class="secondary" disabled>물체 직접 지정</button><button id="auto-held-object" class="secondary" hidden>자동 색상 추적으로 전환</button>
+    <small>같은 색 물체가 여럿이면 ‘물체 직접 지정’을 누르고 영상 속 물체를 선택하세요.</small></details>`;
   document.querySelector('aside').append(panel);
   const $=id=>document.getElementById(id);
   COLORS.forEach(color=>$('practice-color').add(new Option(color.name,color.id)));
@@ -39,11 +39,11 @@ export function createColorPractice({video, playArea, isCameraReady}) {
   const canvas=document.createElement('canvas');canvas.width=160;canvas.height=160;
   const context=canvas.getContext('2d',{willReadFrequently:true});
   const hold=new ColorHold();
-  const handCanvas=document.createElement('canvas');handCanvas.width=320;handCanvas.height=320;
-  const handContext=handCanvas.getContext('2d');
-  let handDetector=null,generation=0,lastHandAt=-Infinity,lastTargetAt=-Infinity;
+  let generation=0,lastTargetAt=-Infinity;
   let tracker=null;
   let active=false,found=false,target=null,previous=null,lastProcessed=-Infinity,frameId=null;
+  // 포인터 위치 보정용 상태: 천천히 움직일 때는 떨림을 줄이고, 빠를 때는 새 위치를 더 빠르게 반영합니다.
+  let pointerX=null,pointerY=null,pointerAt=null;
   let practiceReady=false;
   // 미리보기는 게임 판정과 분리하고 약 4회/초만 13색을 비교합니다.
   let previewPrevious=null,lastRecognized=-Infinity;
@@ -58,7 +58,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     el('circle',{cx:path.start.x,cy:path.start.y,r:.06,class:'trace-start'});
     const s=judge?.state();if(!s?.points.length)return;
     // 실제 검출 궤적은 실선, 끊김 뒤 복원한 직선은 점선(확정 규칙).
-    s.points.forEach((p,i)=>{if(!i)return;const a=s.points[i-1];el('line',{x1:a.x,y1:a.y,x2:p.x,y2:p.y,class:s.restoredSegments.includes(i)?'trace-line restored':'trace-line'});});
+    s.points.forEach((p,i)=>{if(!i)return;const a=s.points[i-1];const line=el('line',{x1:a.x,y1:a.y,x2:p.x,y2:p.y,class:s.restoredSegments.includes(i)?'trace-line restored':'trace-line'});if(target?.hex)line.style.stroke=target.hex;});
   }
   let lastTime=-1;
   // 기록 시작 = 게임 시작, 기록 종료(직접·38초 상한·카메라 끄기) = 게임 초기화.
@@ -86,7 +86,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     if(!active)return;
     remaining=reason==='complete'?Math.max(0,timeLeft(now)):0;
     phase='done';$('lobby').dataset.phase='done';outcome=reason;active=false;
-    clearTimeout(deadline);cancelFrame();handDetector?.close();handDetector=null;
+    clearTimeout(deadline);cancelFrame();
     const state=judge?.state();
     const accuracy=state?.accuracy==null?'—':state.accuracy.toFixed(1)+'%';
     const progress=Math.round((state?.progress??0)*100)+'%';
@@ -98,6 +98,27 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     $('color-status').textContent=$('result-title').textContent;
     $('select-held-object').disabled=true;
     for(const button of $('color-palette').children)button.disabled=false;
+
+    // 결과창에 오늘의 도형 정확도 순위표를 표시하고, 삼각형 완성 시 현재 플레이어 닉네임으로 순위를 등록합니다.
+    let rankBoard = document.getElementById('ranking-board');
+    if (!rankBoard) {
+      rankBoard = document.createElement('div');
+      rankBoard.id = 'ranking-board';
+      rankBoard.className = 'ranking-board';
+      rankBoard.tabIndex = 0;
+      rankBoard.setAttribute('role','region');
+      rankBoard.setAttribute('aria-label','오늘의 도형 정확도 순위');
+      $('play-again').before(rankBoard);
+    }
+    if (reason === 'complete' && state?.accuracy != null) {
+      const nickname = (() => { try { return sessionStorage.getItem('color-trace.nickname') || '익명'; } catch { return '익명'; } })();
+      const saved = saveRankingEntry({name: nickname, accuracy: state.accuracy, timeLeftMs: remaining, colorName: target?.name});
+      if (saved.rank > 0) $('result-stats').textContent += ` · 현재 ${saved.rank}위`;
+      renderRankingBoard(rankBoard, saved.rankings, saved.entry.id);
+    } else {
+      renderRankingBoard(rankBoard, loadRankings());
+    }
+
     $('game-result').hidden=false;$('result-title').focus({preventScroll:true});
     debug.event(reason==='complete'?'trace-complete:'+state.accuracy.toFixed(1):reason==='timeout'?'trace-timeout':'trace-color-failed');
     debug.endGame({timestamp:now,phase,outcome,timeLeftMs:Math.round(remaining),trace:state?{started:state.started,direction:state.direction,passed:state.passed,accuracy:state.accuracy,complete:state.complete}:null});
@@ -116,10 +137,9 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     video.parentElement.classList.remove('selecting-object');
     debug.event('practice-reset');
     debug.setTelemetry({timestamp:performance.now(),color:null,hands:[],target:null,reason:'PRACTICE_IDLE',rawCoverage:0,coverage:0});
-    generation++;handDetector?.close();handDetector=null;
-    lastHandAt=-Infinity;lastTargetAt=-Infinity;
+    generation++;lastTargetAt=-Infinity;
     active=false;cancelFrame();found=false;previous=null;hold.reset();
-    marker.hidden=true;playArea.classList.remove('color-found');
+    marker.hidden=true;pointerX=null;pointerY=null;pointerAt=null;playArea.classList.remove('color-found');
     phase=null;path=null;judge=null;lost=false;outcome=null;remaining=TIME_BUDGET;renderOverlay();
     $('time-left').textContent='30.0초';$('trace-accuracy').textContent='—';$('trace-progress').textContent='—';
     previewPrevious=null;lastRecognized=-Infinity;
@@ -172,19 +192,11 @@ export function createColorPractice({video, playArea, isCameraReady}) {
         $('detected-color').textContent=color?.name??'미검출';
       }
       if(!active){schedule();return;}
-      // Detect hands across the whole frame, including fingers outside the play area.
-      const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
-      const handWidth=Math.round(video.videoWidth*scale),handHeight=Math.round(video.videoHeight*scale);
-      if(handCanvas.width!==handWidth||handCanvas.height!==handHeight){handCanvas.width=handWidth;handCanvas.height=handHeight;}
-      handContext.drawImage(video,0,0,handWidth,handHeight);
-      if(handDetector.error)throw handDetector.error;
-      handDetector.submit(handCanvas,now,{x:(video.videoWidth-side)/2/video.videoWidth,y:(video.videoHeight-side)/2/video.videoHeight,width:side/video.videoWidth,height:side/video.videoHeight});
-      const hands=handDetector.getHands(now);
-      if(hands.length)lastHandAt=handDetector.timestamp;
-      const result=tracker.analyze(image,target.id,previous,!found,{hands,now,lastHandAt,lastTargetAt,manualPoint,manualLock});
+      if(phase==='countdown'&&now>=countdownUntil){phase='draw';drawStart=countdownUntil;lost=false;debug.event('trace-draw-start');}
+      const result=tracker.analyze(image,target.id,previous,!found,{now,lastTargetAt,manualPoint,manualLock,retainTarget:phase==='draw'});
       if(manualPoint){manualPoint=null;if(result.target){selecting=false;video.parentElement.classList.remove('selecting-object');}}
       const state=hold.update(result.target ? result.coverage : 0,now);
-      debug.setTelemetry({engine:result.engine,selectionMode:manualLock?'manual-held-object':'automatic-hand-contact',timestamp:now,videoTime:video.currentTime,color:target.id,rawCoverage:result.rawCoverage,coverage:result.coverage,hands,handAgeMs:Number.isFinite(handDetector.timestamp)?now-handDetector.timestamp:null,target:result.target,candidateCount:result.candidateCount,candidates:result.candidates,reason:result.reason,rejectionCounts:result.rejectionCounts,diagnostics:result.diagnostics,holdProgress:state.progress,found:state.success,mirrored:video.classList.contains('mirrored'),phase,timeLeftMs:Math.round(timeLeft(now)),outcome,path:path?.vertices??null,trace:judge?(({started,direction,passed,accuracy,complete})=>({started,direction,passed,accuracy,complete}))(judge.state()):null});
+      debug.setTelemetry({engine:result.engine,selectionMode:manualLock?'manual-held-object':'automatic-color',timestamp:now,videoTime:video.currentTime,color:target.id,rawCoverage:result.rawCoverage,coverage:result.coverage,hands:[],handAgeMs:null,target:result.target,candidateCount:result.candidateCount,candidates:result.candidates,reason:result.reason,rejectionCounts:result.rejectionCounts,diagnostics:result.diagnostics,holdProgress:state.progress,found:state.success,mirrored:video.classList.contains('mirrored'),phase,timeLeftMs:Math.round(timeLeft(now)),outcome,path:path?.vertices??null,trace:judge?(({started,direction,passed,accuracy,complete})=>({started,direction,passed,accuracy,complete}))(judge.state()):null});
       $('raw-color-coverage').textContent=`${(result.rawCoverage*100).toFixed(1)}%`;
       $('color-coverage').textContent=`${(result.coverage*100).toFixed(1)}%`;
       $('color-hold').textContent=`${(state.progress*.5).toFixed(1)}초`;
@@ -192,9 +204,21 @@ export function createColorPractice({video, playArea, isCameraReady}) {
       if(result.target){
         previous=result.target;
         lastTargetAt=now;
+        // 검출 결과에는 색상 ID가 없으므로, 이번 게임에서 인식하는 목표 색상을 직접 적용합니다.
+        if(target?.hex){playArea.style.setProperty('--target-color',target.hex);marker.style.backgroundColor=target.hex;}
+        const rawX=result.target.x,rawY=result.target.y;
+        if(pointerX===null||pointerY===null||pointerAt===null){pointerX=rawX;pointerY=rawY;}
+        else {
+          const elapsed=Math.max(1,now-pointerAt)/1000;
+          const speed=Math.hypot(rawX-pointerX,rawY-pointerY)/elapsed;
+          // 속도가 빠를수록 새 검출 위치 비중을 높여 포인터 지연을 줄입니다.
+          const alpha=speed>1.2?.92:speed>.55?.78:.48;
+          pointerX+=(rawX-pointerX)*alpha;pointerY+=(rawY-pointerY)*alpha;
+        }
+        pointerAt=now;
         const mirror=video.classList.contains('mirrored');
-        marker.style.left=`${(mirror?1-result.target.x:result.target.x)*100}%`;
-        marker.style.top=`${result.target.y*100}%`;marker.hidden=false;
+        marker.style.left=`${(mirror?1-pointerX:pointerX)*100}%`;
+        marker.style.top=`${pointerY*100}%`;marker.hidden=false;
       } else marker.hidden=true;
       if((phase==='search'||phase==='draw')&&timeLeft(now)<=0){finishGame(phase==='search'?'color-failed':'timeout',now);return;}
       if(phase==='search'&&state.success){
@@ -203,7 +227,6 @@ export function createColorPractice({video, playArea, isCameraReady}) {
         path=trianglePath(true,video.classList.contains('mirrored'));judge=createTraceJudge(path.vertices);debug.event('trace-countdown');
         armDeadline(countdownUntil+remaining,'timeout');
       }
-      if(phase==='countdown'&&now>=countdownUntil){phase='draw';drawStart=countdownUntil;lost=false;debug.event('trace-draw-start');}
       if(phase==='draw'){
         if(result.target){judge.add({x:result.target.x,y:result.target.y},{restored:lost});lost=false;}else lost=true;
         const s=judge.state();
@@ -216,13 +239,15 @@ export function createColorPractice({video, playArea, isCameraReady}) {
       $('trace-accuracy').textContent=ts?.started&&ts.accuracy!==null?`${ts.accuracy.toFixed(1)}%`:'—';
       $('trace-progress').textContent=ts?`${Math.round(ts.progress*100)}%`:'—';
       renderOverlay();
-      if(state.success){
-        found=true;playArea.classList.add('color-found');
-        $('color-status').textContent=result.target?'색상 찾기 성공! 손에 든 물체를 점선 영역 안에서 움직여 보세요.':'추적 끊김 · 손과 물체를 함께 보여주세요. 배경으로 대상을 바꾸지 않고 기다립니다.';
-      } else $('color-status').textContent=!hands.length?(result.rawCoverage>0?`${target.name} 색상은 보이지만 손을 찾지 못했어요. 물체 옆으로 손가락을 더 보여주세요.`:'손을 찾고 있어요. 물체와 손가락을 함께 보여주세요.'):!result.target?'손 주변에서 목표 색상 물체를 찾고 있어요.':result.coverage>=SUCCESS_COVERAGE?'좋아요! 이 상태를 0.5초 유지해 주세요.':`중앙 상자의 ${SUCCESS_COVERAGE*100}% 이상을 손에 든 목표 색상 물체로 채워 주세요.`;
-      const phaseMessage=phase==='countdown'?`${Math.ceil((countdownUntil-now)/1000)}초 뒤 시작 · 물체를 동그라미(시작점)로 옮기세요.`:phase==='draw'?(!ts.started?'시작점으로 이동하세요.':!result.target?'물체를 영역 안에 보여주세요. 시간은 계속 흐릅니다.':'삼각형을 따라 한 번에 그려 시작점으로 돌아오세요.'):null;
-      if(manualLock&&!phaseMessage)$('color-status').textContent=selecting?'영상 속 쥔 물체의 목표색 부분을 클릭하세요.':!result.target?'지정한 물체를 놓쳤습니다. 다른 배경으로 바꾸지 않습니다. 직접 지정을 눌러 다시 선택해 주세요.':found?'지정한 물체 추적 중 · 색상 찾기 성공':result.coverage>=SUCCESS_COVERAGE?'지정한 물체 확인 · 이 상태를 0.5초 유지하세요.':'지정한 물체를 중앙 상자에 더 가까이 대 주세요.';
-      if(phaseMessage)$('color-status').textContent=phaseMessage;
+      if(state.success){found=true;playArea.classList.add('color-found');}
+      let message;
+      if(selecting)message=phase==='draw'?'물체를 마지막으로 보인 위치 가까이에서 다시 선택하세요.':'영상 속 물체의 목표색 부분을 눌러 주세요.';
+      else if(phase==='countdown')message=`${Math.ceil((countdownUntil-now)/1000)}초 뒤 시작 · 물체를 동그라미(시작점)로 옮기세요.`;
+      else if(phase==='draw')message=!result.target?'물체를 마지막으로 보인 위치 가까이 보여 주세요.':ts.started?'삼각형을 따라 한 번에 그려 시작점으로 돌아오세요.':'시작점으로 이동하세요.';
+      else if(manualLock&&!result.target)message='지정한 물체를 놓쳤어요. 물체를 다시 지정해 주세요.';
+      else if(result.coverage>=SUCCESS_COVERAGE)message='좋아요! 이 상태를 0.5초 유지해 주세요.';
+      else message=`중앙 상자의 ${SUCCESS_COVERAGE*100}% 이상을 목표색 물체로 채워 주세요.`;
+      $('color-status').textContent=message;
     } catch(error) {
       debug.event(`analysis-error:${error.name}`);
       debug.stop();
@@ -232,7 +257,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     }
     schedule();
   }
-  // 모델을 먼저 준비해 녹화 상한과 게임 시간을 모두 보장합니다.
+  // 색상 분석을 먼저 준비해 녹화 상한과 게임 시간을 모두 보장합니다.
   async function prepareGame(){
     if(!isCameraReady())return false;
     reset();
@@ -240,11 +265,10 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     for(const button of $('color-palette').children)button.disabled=true;
     $('pencils').open=false;
     const version=generation;
-    $('color-status').textContent='OpenCV와 손 인식 모델을 준비하고 있어요…';
-    const detector=new HandDetector();handDetector=detector;
-    try{const [{cv}]=await Promise.all([loadOpenCV(),detector.load()]);tracker=new OpenCVTracker(cv);}catch(error){
+    $('color-status').textContent='색상 분석을 준비하고 있어요…';
+    try{const {cv}=await loadOpenCV();tracker=new OpenCVTracker(cv);}catch(error){
       if(version!==generation)return false;
-      reset('OpenCV 또는 손 인식을 준비하지 못했습니다. 다시 시작해 주세요.');return false;
+      reset('색상 분석을 준비하지 못했습니다. 다시 시작해 주세요.');return false;
     }
     return version===generation&&isCameraReady();
   }
@@ -252,12 +276,13 @@ export function createColorPractice({video, playArea, isCameraReady}) {
   function start(){
     target=COLORS.find(color=>color.id===$('practice-color').value)??COLORS[Math.floor(Math.random()*COLORS.length)];
     $('target-name').textContent=`목표 색상 · ${target.name}`;$('color-swatch').style.background=target.hex;
-    playArea.style.setProperty('--target-color',target.hex);
+    playArea.style.setProperty('--target-color',target.hex);marker.style.backgroundColor=target.hex;
     $('color-status').textContent='중앙 상자 안에 목표 색상 물체를 가까이 대 주세요.';
     active=true;lastProcessed=-Infinity;lastTime=-1;phase='search';searchStart=performance.now();debug.event(`game-start:${target.id}`);armDeadline(searchStart+TIME_BUDGET,'color-failed');schedule();
     $('select-held-object').disabled=false;
   }
-  function clearObjectLock(){previous=null;lastTargetAt=-Infinity;marker.hidden=true;hold.reset();if(found)hold.success=true;}
+  // 그리기 중에 선택 방식을 바꿔도 마지막 물체를 복구 기준으로 유지합니다.
+  function clearObjectLock(){if(phase!=='draw')previous=null;lastTargetAt=-Infinity;marker.hidden=true;hold.reset();if(found)hold.success=true;}
   $('select-held-object').addEventListener('click',()=>{
     if(!active)return;clearObjectLock();manualLock=true;manualPoint=null;selecting=true;
     $('auto-held-object').hidden=false;video.parentElement.classList.add('selecting-object');debug.event('manual-held-object-selection-armed');
@@ -270,7 +295,7 @@ export function createColorPractice({video, playArea, isCameraReady}) {
     if(video.classList.contains('mirrored'))x=1-x;
     manualPoint={x,y};clearObjectLock();debug.event(`manual-held-object-point:${x.toFixed(3)},${y.toFixed(3)}`);
   });
-  $('auto-held-object').addEventListener('click',()=>{clearObjectLock();manualLock=false;manualPoint=null;selecting=false;$('auto-held-object').hidden=true;video.parentElement.classList.remove('selecting-object');debug.event('automatic-hand-contact-selection');});
+  $('auto-held-object').addEventListener('click',()=>{clearObjectLock();manualLock=false;manualPoint=null;selecting=false;$('auto-held-object').hidden=true;video.parentElement.classList.remove('selecting-object');debug.event('automatic-color-selection');});
   // A new tab-visible frame must establish a fresh continuous 0.5 second hold.
   document.addEventListener('visibilitychange',()=>{if(!found)hold.reset();});
   $('practice-color').addEventListener('change',()=>{if(!active)previewChoice();});
